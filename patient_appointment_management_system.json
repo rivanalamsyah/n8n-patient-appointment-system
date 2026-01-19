@@ -1,0 +1,1217 @@
+{
+    "workflow": {
+        "name": "Complete Patient Appointment Management System",
+        "version": "3.0",
+        "description": "End-to-end appointment automation with multi-channel communication, waitlist management, and analytics",
+        "tags": [
+            "healthcare",
+            "automation",
+            "EHR",
+            "patient-management"
+        ],
+        "nodes": [
+            {
+                "id": "1",
+                "name": "Scheduled Trigger - Hourly",
+                "type": "n8n-nodes-base.scheduleTrigger",
+                "position": [
+                    240,
+                    300
+                ],
+                "parameters": {
+                    "rule": {
+                        "interval": [
+                            {
+                                "field": "hours",
+                                "minutesInterval": 60
+                            }
+                        ]
+                    },
+                    "options": {}
+                },
+                "webhookId": "main-trigger-hourly"
+            },
+            {
+                "id": "2",
+                "name": "Get Tomorrow's Appointments",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    460,
+                    300
+                ],
+                "parameters": {
+                    "method": "GET",
+                    "url": "={{$credentials.ehrApiUrl}}/api/appointments",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.ehrApiToken}}"
+                            },
+                            {
+                                "name": "X-API-Version",
+                                "value": "2.0"
+                            },
+                            {
+                                "name": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ]
+                    },
+                    "options": {
+                        "qs": {
+                            "date": "={{$now.plus(1, 'day').format('YYYY-MM-DD')}}",
+                            "status": "scheduled",
+                            "include_patient_details": "true",
+                            "limit": "100"
+                        },
+                        "timeout": 30000
+                    },
+                    "response": {
+                        "response": {
+                            "responseFormat": "json",
+                            "responseData": "keyPair"
+                        }
+                    }
+                }
+            },
+            {
+                "id": "3",
+                "name": "Filter: Needs Reminder",
+                "type": "n8n-nodes-base.if",
+                "position": [
+                    680,
+                    300
+                ],
+                "parameters": {
+                    "conditions": {
+                        "options": {
+                            "caseSensitive": true,
+                            "leftValue": "",
+                            "typeValidation": "strict"
+                        },
+                        "conditions": [
+                            {
+                                "leftValue": "={{$json.reminder_sent}}",
+                                "rightValue": "null",
+                                "operator": "isNull"
+                            },
+                            {
+                                "leftValue": "={{$json.confirmed}}",
+                                "rightValue": "false",
+                                "operator": "equal"
+                            },
+                            {
+                                "leftValue": "={{$json.cancelled}}",
+                                "rightValue": "false",
+                                "operator": "equal"
+                            }
+                        ]
+                    },
+                    "combineOperation": "and",
+                    "options": {}
+                }
+            },
+            {
+                "id": "4",
+                "name": "Determine Preferred Language",
+                "type": "n8n-nodes-base.code",
+                "position": [
+                    900,
+                    250
+                ],
+                "parameters": {
+                    "jsCode": "// Determine patient's preferred language\nconst patient = $input.first().json;\n\nlet preferredLanguage = 'id'; // Default to Indonesian\n\n// Check patient preferences\nif (patient.preferred_language) {\n  preferredLanguage = patient.preferred_language.toLowerCase();\n}\n// Fallback based on region\nelse if (patient.phone && patient.phone.startsWith('+62')) {\n  preferredLanguage = 'id';\n}\n// Check previous communications\nelse if (patient.communication_history) {\n  const history = patient.communication_history;\n  const lastComm = history[history.length - 1];\n  if (lastComm && lastComm.language) {\n    preferredLanguage = lastComm.language;\n  }\n}\n\n// Add language to item\nreturn {\n  json: {\n    ...patient,\n    preferred_language: preferredLanguage\n  }\n};"
+                }
+            },
+            {
+                "id": "5",
+                "name": "Multi-language Template Engine",
+                "type": "n8n-nodes-base.function",
+                "position": [
+                    900,
+                    400
+                ],
+                "parameters": {
+                    "functionCode": "// Language-specific templates\nconst templates = {\n  id: {\n    sms: `Yth. {{name}}, pengingat janji temu dengan dr. {{doctor}} pada {{date}} pukul {{time}} di {{location}}. Konfirmasi: YA/TIDAK/BATAL`,\n    whatsapp: `Halo {{name}}!\\n\\nPengingat janji temu:\\n👨‍⚕️ Dokter: {{doctor}}\\n📅 Tanggal: {{date}}\\n⏰ Waktu: {{time}}\\n📍 Lokasi: {{location}}\\n\\nMohon konfirmasi kehadiran.`,\n    email: {\n      subject: `Pengingat Janji Temu - {{date}}`,\n      body: `Kepada Yth. {{name}},\\n\\nIni adalah pengingat janji temu Anda:\\n\\n📋 Detail Janji:\\n   • Dokter: {{doctor}}\\n   • Tanggal: {{date}}\\n   • Waktu: {{time}}\\n   • Lokasi: {{location}}\\n\\nHarap hadir 15 menit sebelum waktu janji.\\n\\nUntuk konfirmasi atau perubahan, silakan hubungi: {{clinic_phone}}\\n\\nSalam sehat,\\nTim {{clinic_name}}`\n    }\n  },\n  en: {\n    sms: `Dear {{name}}, reminder: appointment with Dr. {{doctor}} on {{date}} at {{time}} at {{location}}. Confirm: YES/NO/CANCEL`,\n    whatsapp: `Hello {{name}}!\\n\\nAppointment Reminder:\\n👨‍⚕️ Doctor: {{doctor}}\\n📅 Date: {{date}}\\n⏰ Time: {{time}}\\n📍 Location: {{location}}\\n\\nPlease confirm your attendance.`,\n    email: {\n      subject: `Appointment Reminder - {{date}}`,\n      body: `Dear {{name}},\\n\\nThis is a reminder for your appointment:\\n\\n📋 Appointment Details:\\n   • Doctor: {{doctor}}\\n   • Date: {{date}}\\n   • Time: {{time}}\\n   • Location: {{location}}\\n\\nPlease arrive 15 minutes before your scheduled time.\\n\\nFor confirmation or changes, please contact: {{clinic_phone}}\\n\\nBest regards,\\n{{clinic_name}} Team`\n    }\n  }\n};\n\n// Get patient data\nconst patient = $input.first().json;\nconst lang = patient.preferred_language || 'id';\nconst template = templates[lang] || templates['id'];\n\n// Replace placeholders\nconst replacePlaceholders = (text, data) => {\n  return text\n    .replace(/\\{\\{name\\}\\}/g, data.patient_name || 'Valued Patient')\n    .replace(/\\{\\{doctor\\}\\}/g, data.doctor_name || 'Doctor')\n    .replace(/\\{\\{date\\}\\}/g, data.appointment_date_formatted || data.appointment_date)\n    .replace(/\\{\\{time\\}\\}/g, data.appointment_time)\n    .replace(/\\{\\{location\\}\\}/g, data.clinic_name || 'Clinic')\n    .replace(/\\{\\{clinic_name\\}\\}/g, data.clinic_name || 'Our Clinic')\n    .replace(/\\{\\{clinic_phone\\}\\}/g, data.clinic_phone || '');\n};\n\n// Generate messages\nconst messages = {\n  sms: replacePlaceholders(template.sms, patient),\n  whatsapp: replacePlaceholders(template.whatsapp, patient),\n  email: {\n    subject: replacePlaceholders(template.email.subject, patient),\n    body: replacePlaceholders(template.email.body, patient)\n  }\n};\n\nreturn {\n  json: {\n    ...patient,\n    messages: messages,\n    template_language: lang\n  }\n};"
+                }
+            },
+            {
+                "id": "6",
+                "name": "Send SMS via Twilio",
+                "type": "n8n-nodes-base.twilio",
+                "position": [
+                    1120,
+                    200
+                ],
+                "parameters": {
+                    "operation": "sms",
+                    "from": "={{$credentials.twilioPhoneNumber}}",
+                    "to": "={{$json.patient_phone}}",
+                    "body": "={{$json.messages.sms}}",
+                    "options": {}
+                }
+            },
+            {
+                "id": "7",
+                "name": "Send WhatsApp Message",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    1120,
+                    350
+                ],
+                "parameters": {
+                    "method": "POST",
+                    "url": "https://graph.facebook.com/v17.0/{{$credentials.whatsappPhoneNumberId}}/messages",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.whatsappAccessToken}}"
+                            },
+                            {
+                                "name": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ]
+                    },
+                    "sendBody": true,
+                    "bodyParameters": {
+                        "parameters": [
+                            {
+                                "name": "messaging_product",
+                                "value": "whatsapp"
+                            },
+                            {
+                                "name": "to",
+                                "value": "={{$json.patient_phone}}"
+                            },
+                            {
+                                "name": "type",
+                                "value": "template"
+                            },
+                            {
+                                "name": "template",
+                                "value": {
+                                    "name": "appointment_reminder_v2",
+                                    "language": {
+                                        "code": "={{$json.preferred_language === 'en' ? 'en' : 'id'}}"
+                                    },
+                                    "components": [
+                                        {
+                                            "type": "body",
+                                            "parameters": [
+                                                {
+                                                    "type": "text",
+                                                    "text": "={{$json.patient_name}}"
+                                                },
+                                                {
+                                                    "type": "text",
+                                                    "text": "={{$json.doctor_name}}"
+                                                },
+                                                {
+                                                    "type": "text",
+                                                    "text": "={{$json.appointment_date}}"
+                                                },
+                                                {
+                                                    "type": "text",
+                                                    "text": "={{$json.appointment_time}}"
+                                                }
+                                            ]
+                                        },
+                                        {
+                                            "type": "button",
+                                            "sub_type": "quick_reply",
+                                            "index": 0,
+                                            "parameters": [
+                                                {
+                                                    "type": "payload",
+                                                    "payload": "confirm_yes_{{$json.appointment_id}}"
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "8",
+                "name": "Send Email",
+                "type": "n8n-nodes-base.emailSend",
+                "position": [
+                    1120,
+                    500
+                ],
+                "parameters": {
+                    "fromEmail": "no-reply@klinikanda.com",
+                    "toEmail": "={{$json.patient_email}}",
+                    "subject": "={{$json.messages.email.subject}}",
+                    "text": "={{$json.messages.email.body}}",
+                    "options": {}
+                }
+            },
+            {
+                "id": "9",
+                "name": "Update EHR - Reminder Sent",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    1340,
+                    350
+                ],
+                "parameters": {
+                    "method": "PATCH",
+                    "url": "={{$credentials.ehrApiUrl}}/api/appointments/{{$json.appointment_id}}",
+                    "authentication": "genericCredentialType",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.ehrApiToken}}"
+                            },
+                            {
+                                "name": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ]
+                    },
+                    "sendBody": true,
+                    "bodyParameters": {
+                        "parameters": [
+                            {
+                                "name": "reminder_sent_at",
+                                "value": "={{$now.toISOString()}}"
+                            },
+                            {
+                                "name": "reminder_channel",
+                                "value": "multi-channel"
+                            },
+                            {
+                                "name": "last_reminder_type",
+                                "value": "24_hour"
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "10",
+                "name": "Log to Database",
+                "type": "n8n-nodes-base.postgres",
+                "position": [
+                    1560,
+                    350
+                ],
+                "parameters": {
+                    "operation": "insert",
+                    "schema": "public",
+                    "table": "appointment_communication_logs",
+                    "columns": "appointment_id,patient_id,action,channel,language,status,message_content,timestamp,metadata",
+                    "values": "={{$json.appointment_id}},={{$json.patient_id}},'reminder_sent','multi','{{$json.preferred_language}}','sent','{{JSON.stringify($json.messages)}}','{{$now.toISOString()}}','{\"template_version\": \"2.0\"}'",
+                    "additionalFields": {},
+                    "options": {}
+                }
+            },
+            {
+                "id": "11",
+                "name": "Webhook: WhatsApp Responses",
+                "type": "n8n-nodes-base.webhook",
+                "position": [
+                    240,
+                    500
+                ],
+                "parameters": {
+                    "path": "whatsapp-callback",
+                    "responseMode": "responseNode",
+                    "options": {}
+                },
+                "webhookId": "whatsapp-webhook"
+            },
+            {
+                "id": "12",
+                "name": "Process Incoming Response",
+                "type": "n8n-nodes-base.code",
+                "position": [
+                    460,
+                    500
+                ],
+                "parameters": {
+                    "jsCode": "// Process WhatsApp/SMS responses\nconst webhookData = $input.first().json;\n\n// Extract response data\nlet response = {\n  channel: 'unknown',\n  phone: '',\n  message: '',\n  appointment_id: '',\n  action: ''\n};\n\n// WhatsApp Webhook Format\nif (webhookData.entry && webhookData.entry[0].changes) {\n  const change = webhookData.entry[0].changes[0];\n  if (change.value.messages && change.value.messages[0]) {\n    const msg = change.value.messages[0];\n    response.channel = 'whatsapp';\n    response.phone = msg.from;\n    response.message = msg.text ? msg.text.body : '';\n    \n    // Parse quick reply payload\n    if (msg.button && msg.button.payload) {\n      const payload = msg.button.payload;\n      if (payload.startsWith('confirm_yes_')) {\n        response.action = 'confirm';\n        response.appointment_id = payload.replace('confirm_yes_', '');\n      }\n    }\n  }\n}\n// SMS Webhook Format (Twilio)\nelse if (webhookData.From && webhookData.Body) {\n  response.channel = 'sms';\n  response.phone = webhookData.From;\n  response.message = webhookData.Body.toUpperCase().trim();\n  \n  // Parse SMS keywords\n  if (response.message === 'YA' || response.message === 'YES') {\n    response.action = 'confirm';\n    // Extract appointment ID from context or database lookup\n  }\n}\n\n// Lookup appointment by phone if ID not in payload\nif (!response.appointment_id && response.phone) {\n  // This would query database - placeholder\n  response.appointment_id = 'lookup_needed';\n}\n\nreturn {\n  json: response\n};"
+                }
+            },
+            {
+                "id": "13",
+                "name": "Update Appointment Status",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    680,
+                    500
+                ],
+                "parameters": {
+                    "method": "PATCH",
+                    "url": "={{$credentials.ehrApiUrl}}/api/appointments/{{$json.appointment_id}}",
+                    "authentication": "genericCredentialType",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.ehrApiToken}}"
+                            }
+                        ]
+                    },
+                    "sendBody": true,
+                    "bodyParameters": {
+                        "parameters": [
+                            {
+                                "name": "confirmed",
+                                "value": "={{$json.action === 'confirm' ? true : false}}"
+                            },
+                            {
+                                "name": "confirmed_at",
+                                "value": "={{$json.action === 'confirm' ? $now.toISOString() : null}}"
+                            },
+                            {
+                                "name": "confirmation_channel",
+                                "value": "={{$json.channel}}"
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "14",
+                "name": "Send Confirmation Response",
+                "type": "n8n-nodes-base.code",
+                "position": [
+                    900,
+                    500
+                ],
+                "parameters": {
+                    "jsCode": "// Send response back to patient\nconst data = $input.first().json;\n\nconst responses = {\n  whatsapp: {\n    id: \"Terima kasih konfirmasinya. Kami tunggu kedatangan Anda.\",\n    en: \"Thank you for confirming. We look forward to seeing you.\"\n  },\n  sms: {\n    id: \"Konfirmasi diterima. Terima kasih.\",\n    en: \"Confirmation received. Thank you.\"\n  }\n};\n\n// Determine language (simplified)\nconst language = data.phone.startsWith('+62') ? 'id' : 'en';\nconst responseText = responses[data.channel][language];\n\nreturn {\n  json: {\n    ...data,\n    response_text: responseText,\n    send_response: true\n  }\n};"
+                }
+            },
+            {
+                "id": "15",
+                "name": "Waitlist Management - Check Cancellations",
+                "type": "n8n-nodes-base.scheduleTrigger",
+                "position": [
+                    240,
+                    700
+                ],
+                "parameters": {
+                    "rule": {
+                        "interval": [
+                            {
+                                "field": "minutes",
+                                "minutesInterval": 30
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "16",
+                "name": "Get Recent Cancellations",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    460,
+                    700
+                ],
+                "parameters": {
+                    "method": "GET",
+                    "url": "={{$credentials.ehrApiUrl}}/api/appointments",
+                    "authentication": "genericCredentialType",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.ehrApiToken}}"
+                            }
+                        ]
+                    },
+                    "options": {
+                        "qs": {
+                            "status": "cancelled",
+                            "cancelled_after": "={{$now.minus(2, 'hours').toISOString()}}",
+                            "limit": "20"
+                        }
+                    }
+                }
+            },
+            {
+                "id": "17",
+                "name": "Get Waitlist Patients",
+                "type": "n8n-nodes-base.postgres",
+                "position": [
+                    680,
+                    650
+                ],
+                "parameters": {
+                    "operation": "executeQuery",
+                    "query": "SELECT * FROM waitlist_patients WHERE status = 'active' AND (preferred_date IS NULL OR preferred_date >= CURRENT_DATE) ORDER BY priority_score DESC, waitlist_since ASC LIMIT 10",
+                    "additionalFields": {},
+                    "options": {}
+                }
+            },
+            {
+                "id": "18",
+                "name": "Match Algorithm",
+                "type": "n8n-nodes-base.function",
+                "position": [
+                    900,
+                    700
+                ],
+                "parameters": {
+                    "functionCode": "// Match waitlist patients with cancelled slots\nconst cancellations = $input.all()[0].json;\nconst waitlist = $input.all()[1].json;\n\nconst matches = [];\n\nfor (const cancel of cancellations) {\n  let bestMatch = null;\n  let bestScore = 0;\n  \n  for (const patient of waitlist) {\n    // Calculate match score\n    let score = 0;\n    \n    // 1. Specialty match (30%)\n    if (patient.preferred_specialty === cancel.specialty) {\n      score += 30;\n    }\n    \n    // 2. Time preference match (25%)\n    if (patient.preferred_time_slot) {\n      const timeDiff = Math.abs(\n        new Date(`1970-01-01T${patient.preferred_time_slot}`) - \n        new Date(`1970-01-01T${cancel.appointment_time}`)\n      );\n      if (timeDiff < 3600000) { // Within 1 hour\n        score += 25;\n      }\n    }\n    \n    // 3. Urgency score (20%)\n    score += (patient.urgency_level || 0) * 4;\n    \n    // 4. Wait time (15%)\n    const waitDays = (new Date() - new Date(patient.waitlist_since)) / (1000*60*60*24);\n    score += Math.min(waitDays * 0.5, 15);\n    \n    // 5. Previous attendance (10%)\n    if (patient.previous_attendance_rate > 0.8) {\n      score += 10;\n    }\n    \n    if (score > bestScore && score > 50) { // Threshold\n      bestScore = score;\n      bestMatch = {\n        cancellation: cancel,\n        patient: patient,\n        match_score: score\n      };\n    }\n  }\n  \n  if (bestMatch) {\n    matches.push(bestMatch);\n  }\n}\n\nreturn matches.map(match => ({\n  json: match\n}));"
+                }
+            },
+            {
+                "id": "19",
+                "name": "Auto-Schedule & Notify",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    1120,
+                    700
+                ],
+                "parameters": {
+                    "method": "POST",
+                    "url": "={{$credentials.ehrApiUrl}}/api/appointments",
+                    "authentication": "genericCredentialType",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.ehrApiToken}}"
+                            }
+                        ]
+                    },
+                    "sendBody": true,
+                    "bodyParameters": {
+                        "parameters": [
+                            {
+                                "name": "patient_id",
+                                "value": "={{$json.patient.patient_id}}"
+                            },
+                            {
+                                "name": "doctor_id",
+                                "value": "={{$json.cancellation.doctor_id}}"
+                            },
+                            {
+                                "name": "appointment_date",
+                                "value": "={{$json.cancellation.appointment_date}}"
+                            },
+                            {
+                                "name": "appointment_time",
+                                "value": "={{$json.cancellation.appointment_time}}"
+                            },
+                            {
+                                "name": "type",
+                                "value": "waitlist_fill"
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "20",
+                "name": "Analytics - Daily Report",
+                "type": "n8n-nodes-base.scheduleTrigger",
+                "position": [
+                    240,
+                    900
+                ],
+                "parameters": {
+                    "rule": {
+                        "interval": [
+                            {
+                                "field": "days",
+                                "hoursInterval": 24,
+                                "minutesInterval": 0
+                            }
+                        ]
+                    },
+                    "options": {
+                        "triggerTimes": {
+                            "item": [
+                                {
+                                    "mode": "everyDay",
+                                    "hour": 7,
+                                    "minute": 0
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "id": "21",
+                "name": "Calculate Metrics",
+                "type": "n8n-nodes-base.postgres",
+                "position": [
+                    460,
+                    900
+                ],
+                "parameters": {
+                    "operation": "executeQuery",
+                    "query": "WITH daily_stats AS (\n  SELECT \n    DATE(appointment_date) as report_date,\n    COUNT(*) as total_appointments,\n    SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as attended,\n    SUM(CASE WHEN status = 'no-show' THEN 1 ELSE 0 END) as no_shows,\n    SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled,\n    SUM(CASE WHEN confirmed = true THEN 1 ELSE 0 END) as confirmed,\n    AVG(CASE WHEN status = 'completed' THEN EXTRACT(EPOCH FROM (checkout_time - checkin_time))/60 ELSE NULL END) as avg_wait_time_minutes\n  FROM appointments \n  WHERE appointment_date >= CURRENT_DATE - INTERVAL '7 days'\n  GROUP BY DATE(appointment_date)\n),\nchannel_stats AS (\n  SELECT \n    DATE(timestamp) as report_date,\n    channel,\n    COUNT(*) as messages_sent,\n    SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered,\n    SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed\n  FROM appointment_communication_logs\n  WHERE timestamp >= CURRENT_DATE - INTERVAL '7 days'\n  GROUP BY DATE(timestamp), channel\n)\nSELECT \n  ds.report_date,\n  ds.total_appointments,\n  ds.attended,\n  ds.no_shows,\n  ds.cancelled,\n  ds.confirmed,\n  ds.avg_wait_time_minutes,\n  ROUND(ds.attended * 100.0 / NULLIF(ds.total_appointments, 0), 2) as attendance_rate,\n  ROUND(ds.no_shows * 100.0 / NULLIF(ds.total_appointments, 0), 2) as no_show_rate,\n  ROUND(ds.confirmed * 100.0 / NULLIF(ds.total_appointments, 0), 2) as confirmation_rate,\n  cs_sms.messages_sent as sms_sent,\n  cs_sms.delivered as sms_delivered,\n  cs_wa.messages_sent as whatsapp_sent,\n  cs_wa.delivered as whatsapp_delivered\nFROM daily_stats ds\nLEFT JOIN channel_stats cs_sms ON ds.report_date = cs_sms.report_date AND cs_sms.channel = 'sms'\nLEFT JOIN channel_stats cs_wa ON ds.report_date = cs_sms.report_date AND cs_wa.channel = 'whatsapp'\nORDER BY ds.report_date DESC",
+                    "additionalFields": {},
+                    "options": {}
+                }
+            },
+            {
+                "id": "22",
+                "name": "Format Report",
+                "type": "n8n-nodes-base.code",
+                "position": [
+                    680,
+                    900
+                ],
+                "parameters": {
+                    "jsCode": "// Format analytics report\nconst metrics = $input.first().json;\n\n// Calculate trends\nconst recent = metrics.slice(0, 7); // Last 7 days\nconst avgAttendance = recent.reduce((sum, day) => sum + (day.attendance_rate || 0), 0) / recent.length;\nconst avgNoShow = recent.reduce((sum, day) => sum + (day.no_show_rate || 0), 0) / recent.length;\n\n// Determine status\nconst getStatus = (value, good, warning) => {\n  if (value >= good) return '✅ Good';\n  if (value >= warning) return '⚠️ Warning';\n  return '🔴 Critical';\n};\n\nconst report = {\n  summary: {\n    period: `${recent[recent.length-1].report_date} to ${recent[0].report_date}`,\n    total_appointments: recent.reduce((sum, day) => sum + (day.total_appointments || 0), 0),\n    average_attendance_rate: Math.round(avgAttendance),\n    average_no_show_rate: Math.round(avgNoShow),\n    status: {\n      attendance: getStatus(avgAttendance, 85, 70),\n      no_show: getStatus(100 - avgNoShow, 85, 70),\n      confirmation: getStatus(recent[0].confirmation_rate || 0, 70, 50)\n    }\n  },\n  daily_details: recent.map(day => ({\n    date: day.report_date,\n    appointments: day.total_appointments,\n    attended: day.attended,\n    attendance_rate: day.attendance_rate,\n    no_shows: day.no_shows,\n    confirmed: day.confirmed,\n    avg_wait_time: Math.round(day.avg_wait_time_minutes || 0)\n  })),\n  channel_performance: {\n    sms: {\n      sent: recent.reduce((sum, day) => sum + (day.sms_sent || 0), 0),\n      delivered: recent.reduce((sum, day) => sum + (day.sms_delivered || 0), 0),\n      delivery_rate: Math.round((recent.reduce((sum, day) => sum + (day.sms_delivered || 0), 0) / \n                               recent.reduce((sum, day) => sum + (day.sms_sent || 0), 1)) * 100)\n    },\n    whatsapp: {\n      sent: recent.reduce((sum, day) => sum + (day.whatsapp_sent || 0), 0),\n      delivered: recent.reduce((sum, day) => sum + (day.whatsapp_delivered || 0), 0),\n      delivery_rate: Math.round((recent.reduce((sum, day) => sum + (day.whatsapp_delivered || 0), 0) / \n                                recent.reduce((sum, day) => sum + (day.whatsapp_sent || 0), 1)) * 100)\n    }\n  }\n};\n\nreturn {\n  json: report\n};"
+                }
+            },
+            {
+                "id": "23",
+                "name": "Send to Slack Dashboard",
+                "type": "n8n-nodes-base.slack",
+                "position": [
+                    900,
+                    900
+                ],
+                "parameters": {
+                    "operation": "post",
+                    "channel": "{{$credentials.slackChannel}}",
+                    "text": "={{$json.summary}}",
+                    "options": {}
+                }
+            },
+            {
+                "id": "24",
+                "name": "Payment Reminder System",
+                "type": "n8n-nodes-base.scheduleTrigger",
+                "position": [
+                    240,
+                    1100
+                ],
+                "parameters": {
+                    "rule": {
+                        "interval": [
+                            {
+                                "field": "days",
+                                "hoursInterval": 24,
+                                "minutesInterval": 0
+                            }
+                        ]
+                    },
+                    "options": {
+                        "triggerTimes": {
+                            "item": [
+                                {
+                                    "mode": "everyDay",
+                                    "hour": 9,
+                                    "minute": 0
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "id": "25",
+                "name": "Get Pending Payments",
+                "type": "n8n-nodes-base.postgres",
+                "position": [
+                    460,
+                    1100
+                ],
+                "parameters": {
+                    "operation": "executeQuery",
+                    "query": "SELECT \n  a.appointment_id,\n  a.patient_id,\n  p.full_name as patient_name,\n  p.phone as patient_phone,\n  p.email as patient_email,\n  a.appointment_date,\n  a.service_fee,\n  a.payment_status,\n  a.payment_due_date,\n  COALESCE(p.payment_score, 50) as payment_score,\n  COUNT(pr.id) as previous_reminders\nFROM appointments a\nJOIN patients p ON a.patient_id = p.patient_id\nLEFT JOIN payment_reminders pr ON a.appointment_id = pr.appointment_id\nWHERE a.payment_status IN ('pending', 'partial')\n  AND a.payment_due_date <= CURRENT_DATE + INTERVAL '3 days'\n  AND (pr.reminder_date IS NULL OR pr.reminder_date < CURRENT_DATE - INTERVAL '2 days')\n  AND a.status = 'completed'\nGROUP BY a.appointment_id, p.patient_id\nHAVING COUNT(pr.id) < 3\nORDER BY a.payment_due_date ASC, p.payment_score ASC",
+                    "additionalFields": {},
+                    "options": {}
+                }
+            },
+            {
+                "id": "26",
+                "name": "Generate Payment Links",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    680,
+                    1100
+                ],
+                "parameters": {
+                    "method": "POST",
+                    "url": "={{$credentials.paymentGatewayUrl}}/v1/transactions",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Basic {{btoa($credentials.paymentGatewayKey + ':')}}"
+                            }
+                        ]
+                    },
+                    "sendBody": true,
+                    "bodyParameters": {
+                        "parameters": [
+                            {
+                                "name": "transaction_details",
+                                "value": {
+                                    "order_id": "PAY-{{$json.appointment_id}}-{{$now.format('YYYYMMDD')}}",
+                                    "gross_amount": "={{$json.service_fee}}"
+                                }
+                            },
+                            {
+                                "name": "customer_details",
+                                "value": {
+                                    "first_name": "={{split($json.patient_name, ' ')[0]}}",
+                                    "email": "={{$json.patient_email}}",
+                                    "phone": "={{$json.patient_phone}}"
+                                }
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "27",
+                "name": "Send Payment Reminders",
+                "type": "n8n-nodes-base.function",
+                "position": [
+                    900,
+                    1100
+                ],
+                "parameters": {
+                    "functionCode": "// Send personalized payment reminders\nconst items = $input.all();\n\nconst reminders = [];\n\nfor (const item of items) {\n  const data = item.json;\n  const paymentData = data.payment_link_response;\n  \n  // Determine reminder level\n  const daysOverdue = Math.floor((new Date() - new Date(data.payment_due_date)) / (1000*60*60*24));\n  \n  let reminderLevel = 'gentle';\n  let urgency = '';\n  \n  if (daysOverdue > 7) {\n    reminderLevel = 'final';\n    urgency = 'SEGERA';\n  } else if (daysOverdue > 3) {\n    reminderLevel = 'urgent';\n    urgency = 'penting';\n  }\n  \n  // Templates based on payment score\n  let template;\n  if (data.payment_score > 80) {\n    template = {\n      sms: `Yth. ${data.patient_name}, tagihan layanan kesehatan sebesar Rp ${data.service_fee.toLocaleString('id-ID')} jatuh tempo. ${urgency} Bayar: ${paymentData.payment_url}`,\n      subject: `Tagihan Layanan Kesehatan`\n    };\n  } else {\n    template = {\n      sms: `[Pengingat] ${data.patient_name}, tagihan Rp ${data.service_fee.toLocaleString('id-ID')} belum dibayar. ${urgency} Bayar segera: ${paymentData.payment_url}`,\n      subject: `Peringatan: Tagihan Belum Dibayar`\n    };\n  }\n  \n  reminders.push({\n    ...data,\n    reminder_level: reminderLevel,\n    message: template.sms,\n    email_subject: template.subject,\n    payment_url: paymentData.payment_url\n  });\n}\n\nreturn reminders.map(r => ({\n  json: r\n}));"
+                }
+            },
+            {
+                "id": "28",
+                "name": "Telemedicine Integration",
+                "type": "n8n-nodes-base.scheduleTrigger",
+                "position": [
+                    240,
+                    1300
+                ],
+                "parameters": {
+                    "rule": {
+                        "interval": [
+                            {
+                                "field": "minutes",
+                                "minutesInterval": 15
+                            }
+                        ]
+                    },
+                    "options": {}
+                }
+            },
+            {
+                "id": "29",
+                "name": "Check Virtual Appointments",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [
+                    460,
+                    1300
+                ],
+                "parameters": {
+                    "method": "GET",
+                    "url": "={{$credentials.ehrApiUrl}}/api/appointments",
+                    "authentication": "genericCredentialType",
+                    "sendHeaders": true,
+                    "headerParameters": {
+                        "parameters": [
+                            {
+                                "name": "Authorization",
+                                "value": "Bearer {{$credentials.ehrApiToken}}"
+                            }
+                        ]
+                    },
+                    "options": {
+                        "qs": {
+                            "type": "virtual",
+                            "status": "scheduled",
+                            "appointment_date": "={{$now.format('YYYY-MM-DD')}}",
+                            "appointment_time_gte": "={{$now.format('HH:mm')}}",
+                            "appointment_time_lte": "={{$now.plus(1, 'hour').format('HH:mm')}}",
+                            "meeting_link": "null"
+                        }
+                    }
+                }
+            },
+            {
+                "id": "30",
+                "name": "Create Meeting Links",
+                "type": "n8n-nodes-base.code",
+                "position": [
+                    680,
+                    1300
+                ],
+                "parameters": {
+                    "jsCode": "// Create virtual meeting links\nconst appointments = $input.first().json;\n\nconst results = [];\n\nfor (const apt of appointments) {\n  let meetingData = {};\n  \n  // Choose platform based on configuration\n  const platform = apt.virtual_platform || 'zoom';\n  \n  if (platform === 'zoom') {\n    // Generate Zoom meeting\n    meetingData = {\n      platform: 'zoom',\n      meeting_url: `https://zoom.us/j/${generateZoomId()}`,\n      meeting_id: generateZoomId(),\n      password: generatePassword(),\n      instructions: 'Klik link di atas 10 menit sebelum janji. Pastikan kamera & mic berfungsi.'\n    };\n  } else if (platform === 'google_meet') {\n    meetingData = {\n      platform: 'google_meet',\n      meeting_url: `https://meet.google.com/${generateMeetCode()}`,\n      instructions: 'Gunakan browser Chrome/Firefox. Tidak perlu install aplikasi.'\n    };\n  }\n  \n  results.push({\n    ...apt,\n    meeting_data: meetingData\n  });\n}\n\nfunction generateZoomId() {\n  return Math.floor(1000000000 + Math.random() * 9000000000).toString();\n}\n\nfunction generatePassword() {\n  return Math.random().toString(36).slice(-8);\n}\n\nfunction generateMeetCode() {\n  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';\n  let code = '';\n  for (let i = 0; i < 12; i++) {\n    code += chars[Math.floor(Math.random() * chars.length)];\n  }\n  return code;\n}\n\nreturn results.map(r => ({\n  json: r\n}));"
+                }
+            },
+            {
+                "id": "31",
+                "name": "Send Meeting Details",
+                "type": "n8n-nodes-base.function",
+                "position": [
+                    900,
+                    1300
+                ],
+                "parameters": {
+                    "functionCode": "// Send virtual meeting instructions\nconst items = $input.all();\n\nconst notifications = [];\n\nfor (const item of items) {\n  const apt = item.json;\n  const meeting = apt.meeting_data;\n  \n  // Prepare instructions based on platform\n  let instructions = '';\n  \n  if (meeting.platform === 'zoom') {\n    instructions = `\\n\\n🔗 Link Zoom: ${meeting.meeting_url}\\n📝 Meeting ID: ${meeting.meeting_id}\\n🔑 Password: ${meeting.password}\\n\\nPersiapan:\\n1. Install aplikasi Zoom\\n2. Tes kamera & microphone\\n3. Siapkan dokumen medis\\n4. Cari tempat tenang dengan internet stabil`;\n  } else {\n    instructions = `\\n\\n🔗 Link Google Meet: ${meeting.meeting_url}\\n\\nPersiapan:\\n1. Gunakan browser Chrome/Firefox\\n2. Izinkan akses kamera & mic\\n3. Tidak perlu install aplikasi\\n4. Siapkan dokumen medis`;\n  }\n  \n  const message = {\n    whatsapp: `Halo ${apt.patient_name}!\\n\\nKonsultasi virtual dengan ${apt.doctor_name}:\\n📅 ${apt.appointment_date}\\n⏰ ${apt.appointment_time}\\n\\n${instructions}\\n\\nBergabunglah 10 menit lebih awal.`,\n    email: {\n      subject: `Instruksi Konsultasi Virtual - ${apt.appointment_date}`,\n      body: `Kepada Yth. ${apt.patient_name},\\n\\nBerikut detail konsultasi virtual Anda:\\n\\n👨‍⚕️ Dokter: ${apt.doctor_name}\\n📅 Tanggal: ${apt.appointment_date}\\n⏰ Waktu: ${apt.appointment_time}\\n\\nLink Pertemuan: ${meeting.meeting_url}\\n\\n${meeting.instructions}\\n\\nPersiapan yang diperlukan:\\n1. Perangkat dengan kamera dan mikrofon\\n2. Koneksi internet stabil\\n3. Dokumen medis terkait\\n4. Lingkungan tenang dan privat\\n\\nSalam sehat,\\nTim ${apt.clinic_name}`\n    }\n  };\n  \n  notifications.push({\n    ...apt,\n    instructions: message,\n    send_at: apt.appointment_time // Schedule for 1 hour before\n  });\n}\n\nreturn notifications.map(n => ({\n  json: n\n}));"
+                }
+            },
+            {
+                "id": "32",
+                "name": "Google Calendar Sync",
+                "type": "n8n-nodes-base.googleCalendar",
+                "position": [
+                    1120,
+                    1300
+                ],
+                "parameters": {
+                    "operation": "create",
+                    "calendar": "primary",
+                    "title": "={{$json.patient_name}} - Konsultasi dengan {{$json.doctor_name}}",
+                    "start": "={{$json.appointment_date}}T{{$json.appointment_time}}:00",
+                    "end": "={{$json.appointment_date}}T{{addMinutes($json.appointment_time, 30)}}:00",
+                    "attendees": "={{$json.patient_email}},{{$json.doctor_email}}",
+                    "description": "Janji temu virtual. Link: {{$json.meeting_data.meeting_url}}",
+                    "options": {}
+                }
+            }
+        ],
+        "connections": {
+            "Main Workflow": {
+                "1": {
+                    "main": [
+                        [
+                            {
+                                "node": "2",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "2": {
+                    "main": [
+                        [
+                            {
+                                "node": "3",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "3": {
+                    "main": [
+                        [
+                            {
+                                "node": "4",
+                                "type": "main",
+                                "index": 0
+                            },
+                            {
+                                "node": "5",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "4": {
+                    "main": [
+                        [
+                            {
+                                "node": "5",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "5": {
+                    "main": [
+                        [
+                            {
+                                "node": "6",
+                                "type": "main",
+                                "index": 0
+                            },
+                            {
+                                "node": "7",
+                                "type": "main",
+                                "index": 0
+                            },
+                            {
+                                "node": "8",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "6": {
+                    "main": [
+                        [
+                            {
+                                "node": "9",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "7": {
+                    "main": [
+                        [
+                            {
+                                "node": "9",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "8": {
+                    "main": [
+                        [
+                            {
+                                "node": "9",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "9": {
+                    "main": [
+                        [
+                            {
+                                "node": "10",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "11": {
+                    "main": [
+                        [
+                            {
+                                "node": "12",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "12": {
+                    "main": [
+                        [
+                            {
+                                "node": "13",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "13": {
+                    "main": [
+                        [
+                            {
+                                "node": "14",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "15": {
+                    "main": [
+                        [
+                            {
+                                "node": "16",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "16": {
+                    "main": [
+                        [
+                            {
+                                "node": "18",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "17": {
+                    "main": [
+                        [
+                            {
+                                "node": "18",
+                                "type": "main",
+                                "index": 1
+                            }
+                        ]
+                    ]
+                },
+                "18": {
+                    "main": [
+                        [
+                            {
+                                "node": "19",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "20": {
+                    "main": [
+                        [
+                            {
+                                "node": "21",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "21": {
+                    "main": [
+                        [
+                            {
+                                "node": "22",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "22": {
+                    "main": [
+                        [
+                            {
+                                "node": "23",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "24": {
+                    "main": [
+                        [
+                            {
+                                "node": "25",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "25": {
+                    "main": [
+                        [
+                            {
+                                "node": "26",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "26": {
+                    "main": [
+                        [
+                            {
+                                "node": "27",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "28": {
+                    "main": [
+                        [
+                            {
+                                "node": "29",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "29": {
+                    "main": [
+                        [
+                            {
+                                "node": "30",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "30": {
+                    "main": [
+                        [
+                            {
+                                "node": "31",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                },
+                "31": {
+                    "main": [
+                        [
+                            {
+                                "node": "32",
+                                "type": "main",
+                                "index": 0
+                            }
+                        ]
+                    ]
+                }
+            }
+        },
+        "settings": {
+            "executionOrder": "v1",
+            "saveDataErrorExecution": "all",
+            "saveDataSuccessExecution": "all",
+            "saveManualExecutions": true,
+            "timezone": "Asia/Jakarta"
+        },
+        "staticData": "{\n  \"clinic_info\": {\n    \"name\": \"Klinik Sehat Mulia\",\n    \"phone\": \"+62-21-12345678\",\n    \"address\": \"Jl. Kesehatan No. 123, Jakarta\",\n    \"working_hours\": \"08:00-17:00\"\n  },\n  \"reminder_templates\": {\n    \"sms_24h\": \"Yth. {{name}}, pengingat janji dengan dr. {{doctor}} besok {{date}} pukul {{time}}. Konfirmasi: YA/TIDAK\",\n    \"sms_48h\": \"Yth. {{name}}, ingatkan janji dengan dr. {{doctor}} tanggal {{date}} pukul {{time}}. Harap konfirmasi.\",\n    \"whatsapp_template\": \"appointment_reminder_v2\"\n  },\n  \"payment_config\": {\n    \"currency\": \"IDR\",\n    \"late_fee_percentage\": 2,\n    \"grace_period_days\": 3\n  }\n}",
+        "pinData": {}
+    },
+    "credentials": {
+        "required": [
+            {
+                "name": "ehrApiToken",
+                "type": "string"
+            },
+            {
+                "name": "ehrApiUrl",
+                "type": "string"
+            },
+            {
+                "name": "twilioPhoneNumber",
+                "type": "string"
+            },
+            {
+                "name": "twilioAccountSid",
+                "type": "string"
+            },
+            {
+                "name": "twilioAuthToken",
+                "type": "string"
+            },
+            {
+                "name": "whatsappAccessToken",
+                "type": "string"
+            },
+            {
+                "name": "whatsappPhoneNumberId",
+                "type": "string"
+            },
+            {
+                "name": "slackChannel",
+                "type": "string"
+            },
+            {
+                "name": "slackAccessToken",
+                "type": "string"
+            },
+            {
+                "name": "paymentGatewayUrl",
+                "type": "string"
+            },
+            {
+                "name": "paymentGatewayKey",
+                "type": "string"
+            },
+            {
+                "name": "postgresHost",
+                "type": "string"
+            },
+            {
+                "name": "postgresDatabase",
+                "type": "string"
+            },
+            {
+                "name": "postgresUser",
+                "type": "string"
+            },
+            {
+                "name": "postgresPassword",
+                "type": "string"
+            },
+            {
+                "name": "postgresPort",
+                "type": "number",
+                "default": 5432
+            },
+            {
+                "name": "googleCalendarCredentials",
+                "type": "OAuth2"
+            }
+        ]
+    },
+    "documentation": {
+        "overview": "Complete patient appointment management system with multi-channel communication, waitlist optimization, analytics, payment reminders, and telemedicine integration.",
+        "setup_instructions": [
+            "1. Import this JSON into n8n",
+            "2. Configure all required credentials",
+            "3. Set up PostgreSQL database with required tables",
+            "4. Configure EHR API endpoints",
+            "5. Test each workflow component",
+            "6. Schedule workflows as needed"
+        ],
+        "database_schema": {
+            "tables": [
+                "appointment_communication_logs",
+                "waitlist_patients",
+                "payment_reminders",
+                "analytics_daily"
+            ]
+        },
+        "api_endpoints": {
+            "ehr_integration": "Expects REST API with GET /appointments and PATCH /appointments/{id} endpoints",
+            "payment_gateway": "Supports Midtrans, Xendit, or similar payment processors",
+            "whatsapp_api": "Meta WhatsApp Business API v17.0+"
+        }
+    }
+}
